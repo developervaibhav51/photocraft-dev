@@ -540,6 +540,8 @@ pub struct PhotocraftApp {
     /// the panel instead of committing the box, while Escape still cancels it (#18645). Ctrl/Cmd+A, the digits
     /// and Tab stay there too (#25387).
     pub(crate) properties_transform_holds_enter: bool,
+    /// The box session whose open warp the options bar applies once the canvas has read this pass's keys (#27831).
+    pub(crate) warp_apply_waits: Option<u64>,
     /// The Color Picker dialog asking for a screen sample: the dialog and the field that took it.
     pub(crate) dialog_dropper: Option<(craft::ui::dialog::DialogId, String)>,
     /// The tool that was active before the foreground or background Color Picker's dropper made the Eyedropper the
@@ -634,6 +636,8 @@ pub struct PhotocraftApp {
     /// Action playbacks paused at a step dialog, by the token in that dialog's fields
     /// ([`actions::RESUME`]): what to play next and the automation gate it paused under.
     pub(crate) paused_playbacks: actions::PausedPlaybacks,
+    /// The layer selection as the Layers panel filter last left it (#27780).
+    pub(crate) layer_filter_settled: layer_filter_ui::settle::Settled,
     /// Levels/Curves histogram cache: (document, adjustment layer, revision it is valid for).
     pub(crate) tone_hist: Option<(DocId, photocraft_doc::LayerId, u64, std::sync::Arc<tone::Histograms>)>,
     /// Histogram panel: the document's histogram (`histogram_panel`).
@@ -933,6 +937,8 @@ mod burn_bar_angle_pressure_tests;
 #[cfg(test)]
 mod cam_no_pixels_alert_tests;
 #[cfg(test)]
+mod custom_pixel_aspect_layout_tests;
+#[cfg(test)]
 mod define_custom_shape_menu_state_tests;
 #[cfg(test)]
 mod dodge_airbrush_bar_tests;
@@ -946,6 +952,8 @@ mod exposure_refusal_translation_tests;
 mod eyedropper_context_menu_tests;
 #[cfg(test)]
 mod global_light_refusal_translation_tests;
+#[cfg(test)]
+mod layer_content_options_enable_tests;
 #[cfg(test)]
 mod layer_harmonize_enable_tests;
 #[cfg(test)]
@@ -1167,11 +1175,15 @@ pub(crate) mod testing {
 mod navigator_gpu_tests;
 
 #[cfg(test)]
+mod character_styles_new_in_edit_tests;
+#[cfg(test)]
 mod color_picker_drag_tests;
 #[cfg(test)]
 mod color_picker_position_memory_tests;
 #[cfg(test)]
 mod color_swatch_tests;
+#[cfg(test)]
+mod crystallize_slider_whole_numbers_tests;
 #[cfg(test)]
 mod dialog_title_ellipsis_tests;
 
@@ -1362,10 +1374,14 @@ mod layers_thumbnail_checker_tests;
 #[cfg(test)]
 mod layers_thumbnail_layer_bounds_box_tests;
 #[cfg(test)]
+mod layers_thumbnail_pixel_aspect_tests;
+#[cfg(test)]
 mod layers_thumbnail_sizes_tests;
 #[cfg(test)]
 mod layers_thumbnail_tests;
 
+#[cfg(test)]
+mod character_styles_first_open_tests;
 #[cfg(test)]
 mod color_panel_tests;
 #[cfg(test)]
@@ -1525,12 +1541,17 @@ mod nudge_bundle_tests;
 
 #[cfg(test)]
 mod caps_lock_tests;
+#[cfg(test)]
+mod character_styles_new_empty_tests;
 
 #[cfg(test)]
 mod view_sync_tests;
 
 #[cfg(test)]
 mod stamp_tests;
+
+#[cfg(test)]
+mod clone_source_offset_fields_tests;
 
 #[cfg(test)]
 mod alt_click_tests;
@@ -1611,6 +1632,8 @@ mod select_mask_wheel_zoom_tests;
 #[cfg(test)]
 mod task_bar_more_menu_tests;
 #[cfg(test)]
+mod task_bar_selection_mask_icon_tests;
+#[cfg(test)]
 mod wand_tolerance_field_tests;
 #[cfg(test)]
 mod web_clock_tests;
@@ -1683,6 +1706,9 @@ mod red_eye_options_bar_tests;
 mod clone_stamp_indexed_bar_tests;
 
 #[cfg(test)]
+mod clone_source_label_tests;
+
+#[cfg(test)]
 mod edit_presets_submenu_tests;
 
 #[cfg(test)]
@@ -1727,6 +1753,9 @@ mod shape_stroke_width_alert_title_tests;
 
 #[cfg(test)]
 mod view_menu_no_document_tests;
+
+#[cfg(test)]
+mod view_pixel_aspect_order_tests;
 
 #[cfg(test)]
 mod pattern_stamp_reset_defaults_tests;
