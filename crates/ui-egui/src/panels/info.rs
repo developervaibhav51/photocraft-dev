@@ -9,7 +9,7 @@ use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::runtime::env::{Env, Label, UnitWords, Word, WordRows, WordsOverride, with_env};
+use craft::ui::runtime::env::{Env, Label, UnitWords, Units, Word, WordRows, WordsOverride, with_env};
 use egui::Ui;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::{Unit, UnitsAndRulers};
@@ -399,6 +399,11 @@ pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
     (tool_color_picker_open(app) || fill_pick).then(|| Label::from(tl!("Click image to choose new color")))
 }
 
+/// One size of the Document Sizes line: zero reads "0 bytes", as the status bar writes it, and any other size is compact.
+fn document_size_text(units: &Units, bytes: u64) -> String {
+    if bytes == 0 { units.file_size(bytes) } else { super::chrome_ui::fmt_bytes(bytes) }
+}
+
 /// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
 /// and the hint line.
 pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
@@ -406,7 +411,8 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let samplers = sampler_rows(app);
     let readings = readings(app, &samplers);
     let has_document = readings.document.is_some();
-    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
+    let format = Env::of(ui).units();
+    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(|bytes| document_size_text(&format, bytes)));
     let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
     let current = app.session.prefs().units_and_rulers.rulers;
     // Use the reference application's English spellings only in the Info panel.
@@ -725,6 +731,32 @@ fn type_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
     }
 }
 
+/// The Info panel hint while a transform box is open (#25382): the running drag, then how the box is applied and
+/// cancelled and what the spacebar does. A corner's scale drag leaves the spacebar out, as measured.
+fn transform_hint(state: crate::state::TransformHint) -> [Option<&'static str>; 2] {
+    use crate::state::TransformHint;
+
+    let mac = cfg!(target_os = "macos");
+    let line = match state {
+        TransformHint::Idle if mac => tl!("Return applies the transform; Escape cancels it."),
+        TransformHint::Idle => tl!("Enter applies the transform; Escape cancels it."),
+        TransformHint::Skew if mac => tl!("Drag to skew the box. Return applies the transform; Escape cancels it."),
+        TransformHint::Skew => tl!("Drag to skew the box. Enter applies the transform; Escape cancels it."),
+        TransformHint::ScaleCorner if mac => tl!("Drag to scale the box from its corner. Return applies the transform; Escape cancels it."),
+        TransformHint::ScaleCorner => tl!("Drag to scale the box from its corner. Enter applies the transform; Escape cancels it."),
+        TransformHint::Rotate if mac => tl!("Drag to rotate the box. Return applies the transform; Escape cancels it."),
+        TransformHint::Rotate => tl!("Drag to rotate the box. Enter applies the transform; Escape cancels it."),
+    };
+    let spacebar = (state != TransformHint::ScaleCorner).then(|| tl!("The spacebar switches to the navigation tools."));
+    [Some(line), spacebar]
+}
+
+/// The hint of an open transform box: `None` without a box, `Some(None)` for a box that has no hint of its own. An
+/// applied transform that still commits in the background counts as no box: it is off the canvas and Enter does nothing.
+pub(crate) fn open_transform_hint(app: &PhotocraftApp) -> Option<Option<crate::state::TransformHint>> {
+    app.ui.transform.as_ref().filter(|_| crate::transform_tool::committing(app).is_none()).map(crate::state::FreeTransform::hint_state)
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
@@ -732,9 +764,11 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
 
     let zoom_hint_key = ui.scope_id().with("info-zoom-hint");
     let mods = pointer::mods(ui.ctx());
+    let transform = open_transform_hint(app);
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
-        crate::state::Tool::Move if app.ui.transform.is_none() && mods.is_none() => temporary_move_hint(mods),
+        _ if let Some(Some(state)) = transform => transform_hint(state),
+        crate::state::Tool::Move if transform.is_none() && mods.is_none() => temporary_move_hint(mods),
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
             let hint = if cfg!(target_os = "macos") {
                 tl!("Drag to paint with the foreground color. Shift, Option and Command change the brush options.")
@@ -833,6 +867,10 @@ mod info_tool_hint_tests;
 #[cfg(test)]
 #[path = "info_move_tool_hint_tests.rs"]
 mod info_move_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "info_free_transform_hint_tests.rs"]
+mod info_free_transform_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
