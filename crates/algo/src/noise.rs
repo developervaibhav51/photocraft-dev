@@ -18,13 +18,13 @@ pub(crate) fn hash01(x: i32, y: i32, c: u32, seed: u32) -> f32 {
     (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// Amount 100 % spans ±50 % of the range (uniform); Gaussian uses the same
-/// amount as ~2σ.
+/// Amount is a share of the full range: Uniform spreads evenly over ±Amount, and Gaussian's
+/// standard deviation is Amount (#27279).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribution, mono: bool, seed: u32) -> Vec<f32> {
     let n = src.ch;
     let cc = if ctx.alpha { n - 1 } else { n };
-    let a = amount.max(0.0) / 100.0 * 0.5;
+    let a = amount.max(0.0) / 100.0;
     let mut res = src.crop(out);
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
@@ -37,13 +37,15 @@ pub(crate) fn add(src: &Image, out: Rect, ctx: &Ctx, amount: f32, dist: Distribu
             Distribution::Gaussian => {
                 let u1 = hash01(x, y, ch * 2 + 101, seed).max(1e-7);
                 let u2 = hash01(x, y, ch * 2 + 102, seed);
-                (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos() * a * 0.5
+                (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos() * a
             }
         };
         // Integer storage clamps on write; float surfaces keep the value.
         if mono {
             let v = value(0);
-            for pv in px.iter_mut().take(cc) {
+            // In Lab it is the lightness that gets the noise: a and b hold the colour (#27284).
+            let noisy = if ctx.mode == photocraft_color::ColorMode::Lab { cc.min(1) } else { cc };
+            for pv in px.iter_mut().take(noisy) {
                 *pv += v;
             }
         } else {
@@ -231,14 +233,18 @@ fn median_direct(src: &Image, out: Rect, r: i32, t: Option<f32>) -> Vec<f32> {
                 let (_, m, _) = vals.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
                 let m = *m;
                 let o = src.get(x, y, c);
-                res.push(match t {
-                    Some(t) if (o - m).abs() <= t => o,
-                    _ => m,
-                });
+                res.push(median_or_original(o, m, t));
             }
         }
     }
     res
+}
+
+fn median_or_original(original: f32, median: f32, threshold: Option<f32>) -> f32 {
+    match threshold {
+        Some(t) if (original - median).abs() <= t => original,
+        _ => median,
+    }
 }
 
 #[cfg(test)]
@@ -275,11 +281,15 @@ mod tests {
         let out = Rect::new(-14, -3, 30, 34);
         for kind in 0..3 {
             let img = noisy(src_rect, kind);
+            let original = img.crop(out);
             for r in [2, 3, 7, 16] {
+                // Thresholding changes which sample is returned, never the median selected.
+                let selected = median_direct(&img, out, r, None);
+                assert_eq!(original.len(), selected.len());
                 for t in [None, Some(0.0), Some(10.0 / 255.0), Some(1.0)] {
-                    let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
-                    let fast = bits(median_ranked(&img, out, r, t));
-                    assert_eq!(fast, bits(median_direct(&img, out, r, t)), "kind {kind} r {r} threshold {t:?}");
+                    let expected: Vec<_> = original.iter().zip(&selected).map(|(&o, &m)| median_or_original(o, m, t).to_bits()).collect();
+                    let fast: Vec<_> = median_ranked(&img, out, r, t).into_iter().map(f32::to_bits).collect();
+                    assert_eq!(fast, expected, "kind {kind} r {r} threshold {t:?}");
                 }
             }
         }

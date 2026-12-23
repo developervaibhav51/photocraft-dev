@@ -7,7 +7,7 @@
 //! 3. the stroke width and the stroke type button (the framework's `StrokeCells`, which the options bar shows too);
 //! 4. Corner radius: a popover with the radius of all corners, then Top Left, Top Right, Bottom Left and Bottom Right;
 //! 5. Duplicate layer (`layer.duplicate`) and More properties (`window.panel.properties`, shown);
-//! 6. the ⋯ menu (the bar's: Hide bar, Pin bar position, Reset bar position).
+//! 6. the ⋯ menu (the bar's: Hide bar, Reset bar position, Pin bar position).
 //!
 //! Shown while exactly one layer is selected and it is a shape layer holding one live rectangle, Window › Contextual
 //! Task Bar is ticked, and no Crop tool, transform, canvas gesture or dialog is running. Other shapes (an ellipse, a
@@ -68,14 +68,19 @@ struct Target {
 }
 
 fn target(app: &PhotocraftApp) -> Option<Target> {
+    target_with(app, crate::view_cmds::chrome_hiding(app))
+}
+
+/// [`target`] with whether the shell hides the task bars, as the caller read it.
+fn target_with(app: &PhotocraftApp, chrome_hiding: bool) -> Option<Target> {
     if !app.ui.panels.context_task_bar
         || app.ui.tool == Tool::Crop
         || app.ui.transform.is_some()
         || app.transform_preview.is_some()
         || app.dialog_open()
         || crate::canvas::tools::in_gesture(app)
-        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841).
-        || crate::view_cmds::chrome_hiding(app)
+        // Tab in Standard Screen Mode takes the task bar down with the chrome (#16841), Shift+Tab with the dock.
+        || chrome_hiding
     {
         return None;
     }
@@ -89,6 +94,11 @@ fn target(app: &PhotocraftApp) -> Option<Target> {
     let LayerContent::Shape(shape) = &layer.content else { return None };
     // Only a live rectangle was measured in the reference; other shapes keep no bar.
     if !matches!(shape.live, Some(LiveShape::Rect { .. })) {
+        return None;
+    }
+    // A selection on the canvas brings its own bar instead (#29026). Checked only once the layer is a live rectangle,
+    // as it may scan the selection's bounds.
+    if crate::tools::selection_task_bar::selected_on_canvas(app) {
         return None;
     }
     let (x0, y0, x1, y1) = shape.path.control_bounds()?;
@@ -153,7 +163,7 @@ impl Run {
 /// Shows the bar under the selected shape layer, inside `area` (the canvas body's rect).
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     let ctx = ui.ctx().clone();
-    let Some(t) = target(app) else {
+    let Some(t) = target_with(app, crate::view_cmds::chrome_hiding_in(app, ui)) else {
         ctx.data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return false;
     };
@@ -173,6 +183,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let groups = crate::shape_gradient_ui::ShapeGradients::groups_of(&app.session.presets().gradients, fg, bg);
     let gradients = crate::shape_gradient_ui::ShapeGradients { groups, current: &app.session.presets().gradient, recent: &mut app.ui.recent_gradients, fg, bg };
     let current = [t.shape.fill.clone(), t.shape.stroke.as_ref().map(|s| s.paint.clone())];
+    let cmyk_document = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Cmyk);
     let mut library =
         ChipLibrary::new(&recent_colors, &app.session.presets().swatches, &mut app.ui.paint_folders, gradients, &mut app.ui.shape_gradient_state, current);
     let mut place = app.ui.panels.task_bar;
@@ -217,6 +228,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
             cx.more_menu(ui);
             run
         });
+    let inks = library.inks(cmyk_document);
     let gradients = [library.gradient(ShapePaint::Fill), library.gradient(ShapePaint::Stroke)];
     app.ui.panels.task_bar = place;
     if shown.output.hide {
@@ -225,7 +237,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     let r = shown.output.rect;
     ctx.data_mut(|data| data.insert_temp(shown_id(), ShownRect { layer: t.layer.0, rect: [r.min.x, r.min.y, r.max.x, r.max.y] }));
     let Some(run) = shown.inner else { return true };
-    apply(app, &ctx, &t, radii, &gradients, run.changes);
+    apply(app, &ctx, &t, radii, &gradients, inks, run.changes);
     if let Some(which) = run.pick_color {
         // The Color Picker starts from the layer's own paint.
         let which = match which {
@@ -272,7 +284,15 @@ fn corner_radius(ui: &mut egui::Ui, words: &ShapeWords, radii: [f64; 4], open: &
 }
 
 /// Runs each change the bar asked for on the target layer, one history step per change.
-fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, radii: [f64; 4], gradients: &[photocraft_doc::Fill; 2], changes: Vec<Change>) {
+fn apply(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    t: &Target,
+    radii: [f64; 4],
+    gradients: &[photocraft_doc::Fill; 2],
+    inks: [Option<[f32; 4]>; 2],
+    changes: Vec<Change>,
+) {
     let mut recent = None;
     let mut remembered = Vec::new();
     for change in changes {
@@ -294,7 +314,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, radii: [f64; 
                     recent = solid_rgb(paint).or(recent);
                     remembered.extend(picked_gradient(paint, &gradients[0]));
                 }
-                (json!({"fill": fill_param(paint, &gradients[0])}), coalesce(t, "fill", event))
+                (json!({"fill": fill_param(paint, &gradients[0], inks[0].filter(|_| committed(event)))}), coalesce(t, "fill", event))
             }
             Change::Stroke(event) => {
                 let Some(paint) = event.value() else { continue };
@@ -302,7 +322,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, t: &Target, radii: [f64; 
                     recent = solid_rgb(paint).or(recent);
                     remembered.extend(picked_gradient(paint, &gradients[1]));
                 }
-                let color = fill_param(paint, &gradients[1]);
+                let color = fill_param(paint, &gradients[1], inks[1].filter(|_| committed(event)));
                 let width = t.shape.stroke.as_ref().map_or(0.0, |s| s.width);
                 let stroke = if color.is_null() { Value::Null } else { json!({"color": color, "width": crate::vector_ui::enabled_stroke_width(width)}) };
                 (json!({"stroke": stroke}), coalesce(t, "stroke", event))
@@ -391,3 +411,7 @@ fn report(app: &mut PhotocraftApp, result: Result<(), String>) {
 #[cfg(test)]
 #[path = "../task_bar_shape_layer_tests.rs"]
 mod task_bar_shape_layer_tests;
+
+#[cfg(test)]
+#[path = "../task_bar_shape_layer_selection_tests.rs"]
+mod task_bar_shape_layer_selection_tests;

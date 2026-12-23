@@ -254,6 +254,64 @@ fn preview_options_validates_without_mutating_source() {
 }
 
 #[test]
+fn a_family_only_character_style_preserves_an_inherited_face() {
+    for (key, postscript) in [("font", None), ("family", Some("Inter-SemiBold"))] {
+        let (mut s, layer_id) = session("Heading");
+        // A paragraph can supply the subfamily even if the document stores no PostScript name.
+        s.execute(
+            "type.paragraphStyle.set",
+            json!({"id": 0, "attrs": {
+                "font_family": "Inter", "font_style": "SemiBold", "weight": 600, "postscript_name": postscript
+            }}),
+        )
+        .unwrap();
+        let before = run_at(&layer(&s, layer_id), 0);
+        assert_eq!(before.font_style, "SemiBold");
+        assert_eq!(before.postscript_name.as_deref(), postscript);
+        assert_eq!(before.weight, 600);
+
+        let created = s
+            .execute(
+                "type.characterStyle.new",
+                json!({
+                    "attrs": {(key): "Inter", "size": 24}, "fromSelection": false
+                }),
+            )
+            .unwrap();
+        let style_id = created["id"].as_u64().unwrap() as u32;
+        let attrs = &s.active().unwrap().doc.text_styles.char_style(style_id).unwrap().attrs;
+        assert_eq!(json!(attrs), json!({"font_family": "Inter", "size_pt": 24.0}));
+
+        s.execute("type.characterStyle.apply", json!({"id": style_id, "layer": layer_id})).unwrap();
+        let after = run_at(&layer(&s, layer_id), 0);
+        assert_eq!(after.style_sheet, Some(style_id));
+        assert_eq!(after.size_pt, 24.0);
+        assert_eq!(
+            (after.font_family, after.font_style, after.postscript_name, after.weight),
+            (before.font_family, before.font_style, before.postscript_name, before.weight)
+        );
+    }
+}
+
+#[test]
+fn character_style_family_normalization_keeps_explicit_face_attributes() {
+    let (mut s, _) = session("Heading");
+    for (attrs, family, face, postscript) in [
+        (json!({"font": "Inter-SemiBold"}), "Inter", None, "Inter-SemiBold"),
+        (json!({"font": "Inter", "fontStyle": "SemiBold", "postscriptName": "Explicit Face"}), "Inter", Some("SemiBold"), "Explicit Face"),
+        (json!({"font": "Inter", "font_style": "Saved Face", "postscript_name": "SavedFacePS"}), "Inter", Some("Saved Face"), "SavedFacePS"),
+    ] {
+        let id = s.execute("type.characterStyle.new", json!({"attrs": attrs, "fromSelection": false})).unwrap()["id"].as_u64().unwrap() as u32;
+        let saved = &s.active().unwrap().doc.text_styles.char_style(id).unwrap().attrs;
+        assert_eq!(saved["font_family"], family);
+        assert_eq!(saved["postscript_name"], postscript);
+        if let Some(face) = face {
+            assert_eq!(saved["font_style"], face);
+        }
+    }
+}
+
+#[test]
 fn style_options_take_a_family_with_the_style_picked_under_it() {
     // The font menu's ">" picks a family in one of its styles: Style Options sends both.
     let (mut s, _) = session("Hello");
@@ -262,4 +320,59 @@ fn style_options_take_a_family_with_the_style_picked_under_it() {
     let attrs = s.execute("type.characterStyle.list", json!({})).unwrap()["styles"][1]["attrs"].clone();
     assert_eq!(attrs["font_family"], "Arial", "{attrs}");
     assert_eq!(attrs["font_style"], "Bold Italic", "{attrs}");
+}
+
+/// A style size outside the type size range is refused like `type.setStyle` does, not clamped (#26176).
+#[test]
+fn character_style_refuses_sizes_outside_the_type_range() {
+    let (mut s, _) = session("Hello");
+    let before = s.active().unwrap().history.entries().len();
+    for attrs in [json!({"size": 0.005}), json!({"size_pt": 0.005}), json!({"size": 2000}), json!({"size_pt": 2000})] {
+        let r = s.execute("type.characterStyle.new", json!({"attrs": attrs, "fromSelection": false}));
+        assert!(matches!(r, Err(EngineError::BadParams { ref cmd, .. }) if cmd == "type.characterStyle.new"), "{attrs}");
+    }
+    assert_eq!(s.active().unwrap().history.entries().len(), before);
+    assert!(s.execute("type.characterStyle.new", json!({"attrs": {"size": 0.01}, "fromSelection": false})).is_ok());
+}
+
+#[test]
+fn duplicate_style_ids_list_the_first_and_warn() {
+    let (mut s, _) = session("Hello");
+    let r = s.execute("type.characterStyle.new", json!({"attrs": {"size": 30}, "fromSelection": false})).unwrap();
+    let id = r["id"].as_u64().unwrap() as u32;
+    let dup = CharacterStyleDef { id, name: "Copy".into(), attrs: Default::default() };
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).text_styles.character.push(dup);
+    let l = s.execute("type.characterStyle.list", json!({})).unwrap();
+    assert_eq!(l["styles"].as_array().unwrap().len(), 2, "the second entry with the id is not listed");
+    assert_eq!(l["styles"][1]["name"], "Character Style 1");
+    assert!(l["warnings"][0].as_str().unwrap().contains("duplicate style id"));
+}
+
+#[test]
+fn a_stored_paragraph_style_with_the_reserved_id_is_not_listed_and_warns() {
+    let (mut s, _) = session("Hello");
+    let basic = s.active().unwrap().doc.text_styles.basic.id;
+    let extra = ParagraphStyleDef { id: basic, name: "Shadow".into(), ..Default::default() };
+    std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).text_styles.paragraph.push(extra);
+    let l = s.execute("type.paragraphStyle.list", json!({})).unwrap();
+    assert_eq!(l["styles"].as_array().unwrap().len(), 1, "only Basic Paragraph: the stored style could not be applied");
+    assert!(l["warnings"][0].as_str().unwrap().contains("Shadow"));
+}
+
+#[test]
+fn a_basic_paragraph_with_a_stored_id_reserves_id_zero_not_that_id() {
+    let (mut s, _) = session("Hello");
+    {
+        let ts = &mut std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).text_styles;
+        ts.basic.id = 7;
+        // Id 7 is a selectable style; id 0 is Basic Paragraph and can't be a stored style's id.
+        ts.paragraph.push(ParagraphStyleDef { id: 7, name: "Seven".into(), ..Default::default() });
+        ts.paragraph.push(ParagraphStyleDef { id: 0, name: "Zero".into(), ..Default::default() });
+    }
+    let l = s.execute("type.paragraphStyle.list", json!({})).unwrap();
+    let names: Vec<_> = l["styles"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["Basic Paragraph", "Seven"]);
+    assert_eq!(l["styles"][0]["id"], 0);
+    assert_eq!(l["styles"][1]["id"], 7);
+    assert!(l["warnings"][0].as_str().unwrap().contains("Zero"));
 }
