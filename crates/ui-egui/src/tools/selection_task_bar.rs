@@ -8,7 +8,7 @@
 //! 3. Invert selection (Select › Inverse);
 //! 4. Create mask from selection (Layer › Layer Mask › Reveal Selection);
 //! 5. Fill (Edit › Fill…);
-//! 6. New adjustment layer: an icon menu of Layer › New Adjustment Layer's entries;
+//! 6. New adjustment layer: brings the Adjustments panel to the front (`window.panel.adjustments`, shown);
 //! 7. the ••• menu (the bar's: Hide, Pin and Reset);
 //! 8. Deselect (Select › Deselect).
 //!
@@ -37,6 +37,9 @@ const MODIFY: [(&str, &str); 7] = [
     ("Feather Selection…", "select.modify.feather"),
     ("Select and Mask…", "select.selectAndMask"),
 ];
+
+/// New adjustment layer's command. The bar runs it with `show`, so a panel already in front stays open.
+const ADJUSTMENTS_PANEL: &str = "window.panel.adjustments";
 
 /// The bar shows: Window › Contextual Task Bar ticked, no dialog, the chrome not hidden by Tab, no Free Transform
 /// box, not the Crop tool, no text edit, and no other bar that has the canvas.
@@ -68,12 +71,20 @@ fn on_canvas(selection: &photocraft_raster::Surface, bounds: photocraft_geom::Re
 /// Whether the bar can show now: [`wanted`] and a pixel selection with pixels on the canvas. `ui.inspect` checks it,
 /// so a bar that can no longer show does not report last frame's rect.
 pub fn eligible(app: &PhotocraftApp) -> bool {
-    if !wanted(app) {
-        return false;
-    }
+    wanted(app) && selection_on_canvas(app)
+}
+
+/// Whether the active document has a pixel selection with pixels on the canvas, which the bar hangs from.
+pub(crate) fn selection_on_canvas(app: &PhotocraftApp) -> bool {
     let Some(st) = app.session.active() else { return false };
     let Some(selection) = st.doc.selection.as_ref() else { return false };
     !on_canvas(selection, app.known_bounds(bounds_key(st.doc.id.0), selection), st.doc.bounds()).is_empty()
+}
+
+/// Caches the active selection's bounds for [`selection_on_canvas`], which can only read the cache: a bar that asks it
+/// each frame calls this first, or a selection off the canvas is scanned every time.
+pub(crate) fn cache_selection_bounds(app: &mut PhotocraftApp) {
+    let _ = anchor(app);
 }
 
 /// The selection's part on the canvas and whether that is the whole canvas, for the active document.
@@ -83,6 +94,13 @@ fn anchor(app: &mut PhotocraftApp) -> Option<(u64, photocraft_geom::Rect, bool)>
     let selection = st.doc.selection.clone()?;
     let bounds = on_canvas(&selection, app.cached_bounds(bounds_key(doc), &selection), canvas);
     (!bounds.is_empty()).then_some((doc, bounds, bounds == canvas))
+}
+
+/// Whether the layer selection lets Create mask from selection be live, on top of the command's own state: at most one
+/// layer selected, with no Lock all of its own or of a group around it, which the command would refuse (#29093). The
+/// Layer menu's row keeps its own rule, live while any selected layer can take a mask.
+fn one_unlocked_layer(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some_and(|st| st.selected_layers().len() < 2 && !st.active_layer.is_some_and(|l| st.doc.effective_locks(l).all))
 }
 
 /// Shows the bar under the active document's selection, inside `area` (the canvas body's rect). Returns whether it
@@ -101,13 +119,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     app.ui.enter_task_bar_context(TaskBarContext::Selection { doc, bounds: [b.x0, b.y0, b.x1, b.y1] });
     let enabled = |id: &str| crate::menus::is_enabled(app, id);
     let modify: Vec<Entry<&'static str>> = MODIFY.iter().map(|(label, id)| Entry::new(*id, tl!(label).to_string()).enabled(enabled(id))).collect();
-    let adjustments: Vec<Entry<&'static str>> = crate::menu_catalog::CATALOG
-        .iter()
-        .filter(|(path, ..)| *path == ["Layer", "New Adjustment Layer"])
-        .map(|(_, label, _, id)| if *id == "---" { Entry::separator() } else { Entry::new(*id, tl!(label).to_string()).enabled(enabled(id)) })
-        .collect();
     let [invert, mask, fill, deselect] = ["select.inverse", "layer.layerMask.revealSelection", "edit.fill", "select.deselect"].map(enabled);
     let mut place = app.ui.panels.task_bar;
+    let mask = mask && one_unlocked_layer(app);
     let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).side(Side::Below, align).show(ui, area, |ui, cx| {
         let mut picked = None;
         let menu = IconButton::new(IconId::new("brush")).label(tl!("Modify selection")).popup(PopupKind::Menu).show(ui);
@@ -121,8 +135,9 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
                 picked = Some(id);
             }
         }
-        let menu = IconButton::new(IconId::new("adjustment_layer")).label(tl!("New adjustment layer")).popup(PopupKind::Menu).show(ui);
-        picked = Menu::new(tl!("New adjustment layer").to_string()).opened_by(&menu, Trigger::Click).pick(ui, &adjustments).picked.or(picked);
+        if IconButton::new(IconId::new("adjustment_layer")).label(tl!("New adjustment layer")).show(ui).clicked() {
+            picked = Some(ADJUSTMENTS_PANEL);
+        }
         cx.more_menu(ui);
         if Button::new(tl!("Deselect")).enabled(deselect).show(ui).clicked() {
             picked = Some("select.deselect");
@@ -138,7 +153,8 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
     if let Some(id) = shown.inner.flatten() {
         let ctx = ui.ctx().clone();
-        if let Err(e) = crate::menus::invoke(app, &ctx, id, json!({})) {
+        let params = if id == ADJUSTMENTS_PANEL { json!({"show": true}) } else { json!({}) };
+        if let Err(e) = crate::menus::invoke(app, &ctx, id, params) {
             crate::notices::error(app, e);
         }
     }
