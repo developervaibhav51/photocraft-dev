@@ -63,10 +63,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // or channel and Content-Aware Scale keep it hidden.
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
     // A 32-bit document lists Bicubic greyed; the session opened at Bilinear in its place (#17881).
-    let unavailable = depth_unavailable_interpolations(app);
+    let unavailable = depth_unavailable_interpolations(app, t.target.as_ref());
     let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
+            .position_decimals(position_decimals)
             .size_units(&units)
             .unavailable_interpolations(unavailable)
             .warp_switch_greyed(warp_greyed);
@@ -146,7 +147,14 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         ctx.request_repaint();
     }
     if out.apply && !app.properties_transform_holds_enter {
-        apply_box(app);
+        match app.ui.transform.as_ref().filter(|t| t.session.warp().is_some()).map(|t| t.id) {
+            // After the canvas has read its keys: an arrow pressed with Enter belongs to the warp.
+            Some(session) => {
+                app.warp_apply_waits = Some(session);
+                ctx.request_repaint();
+            }
+            None => apply_box(app),
+        }
     } else if out.discard {
         cancel(app);
     }
@@ -364,6 +372,12 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     (text(dw), text(dh))
 }
 
+/// The most decimals X and Y show: two in pixels, so a reference point on half a pixel reads as it is (#25396, #28332);
+/// the other ruler units keep their own.
+fn position_decimals(kind: UnitKind) -> usize {
+    if kind == UnitKind::Pixels { 2 } else { *kind.decimals().end() }
+}
+
 /// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).
 /// The list has no None (#12500: the reference starts it at Custom; a None warp reads as Custom,
 /// [`warp_values`]). Over type, Cylinder is not offered and Custom is listed greyed (#3004: Warp
@@ -525,6 +539,10 @@ pub(crate) fn run_custom_grid(app: &mut PhotocraftApp, _ctx: &egui::Context, res
         crate::dialogs::alerts::report_error(app, error);
     }
 }
+
+#[cfg(test)]
+#[path = "warp_bend_decimal_tests.rs"]
+mod warp_bend_decimal_tests;
 
 #[cfg(test)]
 #[path = "warp_custom_grid_dialog_tests.rs"]
