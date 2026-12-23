@@ -82,6 +82,8 @@ fn near(a: f32, b: f32) -> bool {
 
 #[test]
 fn new_window_opens_a_second_tab_after_the_original_at_100_percent() {
+    // The tab titles are written with the shared number format, which another test sets for its own run.
+    let _format = crate::i18n::lock_shared_number_format();
     let mut h = six_documents();
     assert_eq!(tab_names(&h), ["W1", "W2", "W3", "W4", "W5", "W6"]);
     invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
@@ -89,7 +91,8 @@ fn new_window_opens_a_second_tab_after_the_original_at_100_percent() {
     let tabs = strip_tabs(&h);
     eprintln!("tabs after New Window: {tabs:?}");
     assert_eq!(tab_names(&h), ["W1", "W1", "W2", "W3", "W4", "W5", "W6"], "both W1 tabs show, side by side: {tabs:?}");
-    assert!(tabs[0].starts_with("W1 @ 66.7% (RGB/8)") && tabs[1].starts_with("W1 @ 100% (RGB/8)"), "the same title, each with its zoom: {tabs:?}");
+    let original = format!("W1 @ {}% (RGB/8)", crate::i18n::framework_i18n().format().number_ungrouped(66.7, 1));
+    assert!(tabs[0].starts_with(&original) && tabs[1].starts_with("W1 @ 100% (RGB/8)"), "the same title, each with its zoom: {tabs:?}");
     let app = h.state();
     assert_eq!(docked_view_keys(app).iter().map(|(_, key)| *key).take(2).collect::<Vec<_>>(), [first, second], "the new tab right after the original");
     assert_eq!(main_canvas_key(app), Some(second), "the new tab is the selected one");
@@ -302,11 +305,37 @@ fn scroll_all_skips_the_dragged_view_and_moves_the_documents_other_view() {
     assert!(visited.iter().any(|(doc, zoom)| *doc == Some(0) && near(*zoom, 1.0)), "at its own zoom: {visited:?}");
 }
 
-/// While the document floats in a window of tabs (#19797), New Window opens its new view in a floating window of its
-/// own (not measured in the reference; the behaviour before #16893). A document opened while that view is in front
-/// joins its window as a tab.
+/// #28420: New Window for a floating document adds the second view as a tab of the same window, active at 100 %. The
+/// first view keeps its zoom, and the window grows by its tab row, so the picture keeps its room.
 #[test]
-fn new_window_from_a_floating_window_of_tabs_floats_and_new_documents_join_it() {
+fn new_window_for_a_floating_document_adds_a_tab_to_its_window() {
+    let mut h = six_documents();
+    invoke(&mut h, "window.arrange.floatInWindow", json!({})).unwrap();
+    h.state_mut().ui.views[0].zoom = W1_ZOOM;
+    h.state_mut().ui.views[0].clear_pending();
+    h.run_steps(4);
+    let (window, before) = h.state().ui.document_windows.floating.first().map(|(group, rect)| (group.id, *rect)).expect("W1 floats");
+    let docked = docked_view_keys(h.state());
+
+    invoke(&mut h, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    let (first, second) = w1_views(&h);
+    let app = h.state();
+    let [(group, after)] = app.ui.document_windows.floating.as_slice() else {
+        panic!("one floating window: {:?}", app.ui.document_windows.floating);
+    };
+    assert_eq!((group.id, group.documents.as_slice(), group.shown), (window, [first, second].as_slice(), Some(second)));
+    assert_eq!(front_key(app, 0), Some(second), "the new view is in front");
+    assert_eq!(docked_view_keys(app), docked, "the docked tabs stay as they are");
+    assert!(near(zoom_of(&h, first), W1_ZOOM), "the first view keeps its zoom: {}", zoom_of(&h, first));
+    assert!(near(zoom_of(&h, second), 1.0), "the second opens at 100 %: {}", zoom_of(&h, second));
+    assert_eq!((after.min, after.width()), (before.min, before.width()), "the window stays where it is");
+    assert!(after.height() > before.height() + 1.0, "and grows by its tab row: {before:?} -> {after:?}");
+}
+
+/// In a floating window of several documents (#19797) the new view goes right after its original, and a document
+/// opened while that view is in front joins the same window.
+#[test]
+fn new_window_in_a_floating_window_of_tabs_goes_after_the_original() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     for name in ["A", "B"] {
         app.run("file.new", json!({"width": 40, "height": 30, "name": name})).unwrap();
@@ -317,24 +346,20 @@ fn new_window_from_a_floating_window_of_tabs_floats_and_new_documents_join_it() 
     app.ui.document_windows.float(&ViewKey::first(ids[0]), rect).unwrap();
     super::super::document_windows::join_active_window(&mut app, ids[0], &[ids[1]]);
     app.session.set_active(0);
-    assert_eq!(app.ui.document_windows.floating.len(), 1);
-    assert_eq!(app.ui.document_windows.floating[0].0.documents, [ViewKey::first(ids[0]), ViewKey::first(ids[1])], "a window of two tabs");
 
     let ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
     let second = views_of(&app, ids[0]).into_iter().find(|key| key.view != 0).expect("a second view of A");
-    assert_eq!(app.ui.document_windows.floating.len(), 2, "the new view floats in a window of its own");
-    assert_eq!(app.ui.document_windows.floating[1].0.documents, [second]);
-    assert_eq!(app.ui.document_windows.floating[0].0.documents.len(), 2, "the window of tabs keeps its tabs");
-    assert_eq!(front_key(&app, 0), Some(second), "the new view is in front");
+    let (a, b) = (ViewKey::first(ids[0]), ViewKey::first(ids[1]));
+    assert_eq!(app.ui.document_windows.floating.len(), 1, "no other window opens");
+    assert_eq!(app.ui.document_windows.floating[0].0.documents, [a, second, b]);
 
-    // A new document opened now joins the window of the view in front.
     app.sync_views();
     app.run("file.new", json!({"width": 40, "height": 30, "name": "C"})).unwrap();
     app.sync_views();
     let c = app.session.documents().iter().find(|st| st.doc.name == "C").unwrap().doc.id;
-    assert_eq!(app.ui.document_windows.floating[1].0.documents, [second, ViewKey::first(c)], "C joins the second view's window");
-    assert!(app.ui.document_windows.docked.iter().all(|group| group.documents.is_empty()) || app.ui.document_windows.docked.is_empty());
+    assert_eq!(app.ui.document_windows.floating[0].0.documents, [a, second, b, ViewKey::first(c)], "C joins the second view's window");
+    assert!(app.ui.document_windows.docked.iter().all(|group| group.documents.is_empty()));
 }
 
 /// Tiled, the two views of the active document are two panes; only the front view's pane carries the contextual task

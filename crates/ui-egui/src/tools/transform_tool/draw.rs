@@ -39,6 +39,8 @@ pub(super) struct Shown {
     edits: Vec<TransformEdit<SessionWarp>>,
     /// The box's snap lines, for the session's canvas tool to hand to the host.
     snapped: Vec<SnapLine>,
+    /// The part of the box the open press holds.
+    held: Option<BoxPart>,
     apply: Option<ApplyBy>,
     far_press: Option<Point>,
     discard: bool,
@@ -82,14 +84,21 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         }
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
+    let Shown { edits, snapped, held, apply, far_press, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
     }
     let mut need_warp = false;
+    let settings = super::settings(app);
     if let Some(t) = app.ui.transform.as_mut() {
         let had_warp = t.session.warp().is_some();
+        let hint = t.hint_state();
         need_warp = apply_edits(t, &edits, now);
+        t.note_press(held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
+        // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382).
+        if t.hint_state() != hint {
+            ui.ctx().request_repaint();
+        }
         // The box's menu can switch Warp off: its texels come back as on [`begin::leave_warp`].
         begin::swap_texels_if_warp_left(app, had_warp);
     }
@@ -205,6 +214,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                     None => show(ui),
                 };
                 out.far_press = far_plain_press(ui, t, shown.held);
+                out.held = shown.held;
                 out.edits = shown.edits;
                 out.snapped = shown.snapped;
                 out.apply = shown.apply;
@@ -590,18 +600,15 @@ pub(super) fn show_warp(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview
     if w.on_type {
         return;
     }
-    // A preset style fitted as one patch: a split cuts it as it is.
-    let one_patch = w.mesh.us.len() == 2 && w.mesh.vs.len() == 2;
-    let preset = one_patch && !matches!(w.warp.style, WarpStyle::None | WarpStyle::Custom);
     let split = pv.split;
-    let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation));
-    if preset {
-        grid = grid.preset();
-    }
+    // `preset`: a split cuts the mesh as it is. The Default grid's thirds are only guide lines, so a split of it adds
+    // its own line and nothing at the thirds (#27820); a grid of several patches has none to add.
+    let mut grid = WarpGrid::new("Warp grid", Bind::given(w.mesh.clone()), t.session.rect()).id_salt((pv.session, pv.warp_grid.generation)).preset();
     if let Some(split) = split {
         grid = grid.split(split);
     }
     grid = grid.guides(guide_look(&app.ui.tool_options.warp_guides));
+    grid = grid.rule(|mesh, edit| warp::edited_mesh(&w.warp, mesh, edit));
     let shown = grid.show_at(ui, rect);
     out.busy |= gesture_open(&shown.mesh.events);
     out.picked = shown.picked;
@@ -634,7 +641,7 @@ pub(crate) fn warp_grid_menu(app: &PhotocraftApp) -> bool {
 /// modes / Warp, the three Split Warp rows, Remove Warp Split / Convert Warp Anchor Point / Toggle Guides / Rotate
 /// Object / the rotations / the flips) with Content-Aware Scale and Puppet Warp as their own group before Rotate
 /// Object, as the box's menu has them. The Split Warp rows and Remove Warp Split are enabled as Edit › Transform enables
-/// them (Remove Warp Split only with a point on a split line picked); Toggle Guides has no command yet and is greyed.
+/// them (Remove Warp Split and Convert Warp Anchor Point only with a point on a split line picked); Toggle Guides has no command yet and is greyed.
 pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &TransformMenuWords) -> Vec<Entry<TransformChoice>> {
     let mut entries: Vec<Entry<TransformChoice>> = t
         .session
@@ -645,9 +652,10 @@ pub(super) fn warp_menu(app: &PhotocraftApp, t: &FreeTransform, words: &Transfor
                 choice @ (TransformChoice::SplitWarpHorizontally
                 | TransformChoice::SplitWarpVertically
                 | TransformChoice::SplitWarpCrosswise
-                | TransformChoice::RemoveWarpSplit),
+                | TransformChoice::RemoveWarpSplit
+                | TransformChoice::ConvertWarpAnchorPoint),
             ) => {
-                // The session greys Remove Warp Split always; Edit › Transform's rules enable it with a split-line point picked.
+                // The session greys the last two always; Edit › Transform's rules enable them with a split point picked.
                 let enabled = warp_menu_command(choice).is_some_and(|id| !crate::menus::enable_rules::disabled(app, id));
                 entry.enabled(enabled)
             }
@@ -683,6 +691,7 @@ fn warp_menu_command(choice: &TransformChoice) -> Option<&'static str> {
         TransformChoice::SplitWarpVertically => Some("edit.transform.splitWarpVertically"),
         TransformChoice::SplitWarpCrosswise => Some("edit.transform.splitWarpCrosswise"),
         TransformChoice::RemoveWarpSplit => Some("edit.transform.removeWarpSplit"),
+        TransformChoice::ConvertWarpAnchorPoint => Some("edit.transform.convertWarpAnchorPoint"),
         _ => None,
     }
 }
