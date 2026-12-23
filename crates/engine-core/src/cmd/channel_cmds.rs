@@ -31,10 +31,15 @@ mod quick_mask_invert_history_tests;
 #[cfg(test)]
 mod quick_mask_multichannel_target_tests;
 #[cfg(test)]
+mod rename_history_name_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod calculations_new_document_tests;
+
+#[cfg(test)]
+mod reorder_history_tests;
 
 // ---------------------------------------------------------------------------------------------
 // Enabled predicates
@@ -137,6 +142,8 @@ mod targeting;
 mod tone_target;
 mod view;
 
+#[cfg(test)]
+mod split_names_tests;
 #[cfg(test)]
 mod undo_channel_target_tests;
 
