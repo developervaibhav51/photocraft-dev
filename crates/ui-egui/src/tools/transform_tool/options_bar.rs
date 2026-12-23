@@ -63,11 +63,12 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // or channel and Content-Aware Scale keep it hidden.
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
     // A 32-bit document lists Bicubic greyed; the session opened at Bilinear in its place (#17881).
-    let unavailable = depth_unavailable_interpolations(app);
+    let unavailable = depth_unavailable_interpolations(app, t.target.as_ref());
     let popup_open = !overlay::open_popups(&ctx).is_empty();
     let (out, bar_focus) = focus::focus_in_run(&ctx, || {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
+            .position_decimals(position_decimals)
             .size_units(&units)
             .unavailable_interpolations(unavailable)
             .warp_switch_greyed(warp_greyed);
@@ -369,6 +370,12 @@ fn ruler_texts(app: &PhotocraftApp) -> (RulerText, RulerText) {
     (text(dw), text(dh))
 }
 
+/// The most decimals X and Y show: two in pixels, so a reference point on half a pixel reads as it is (#25396, #28332);
+/// the other ruler units keep their own.
+fn position_decimals(kind: UnitKind) -> usize {
+    if kind == UnitKind::Pixels { 2 } else { *kind.decimals().end() }
+}
+
 /// The Warp menu's styles in Photoshop's order: Custom and the presets, then Cylinder (#4112).
 /// The list has no None (#12500: the reference starts it at Custom; a None warp reads as Custom,
 /// [`warp_values`]). Over type, Cylinder is not offered and Custom is listed greyed (#3004: Warp
@@ -432,7 +439,7 @@ fn warp_edit(app: &mut PhotocraftApp, edit: WarpFieldsEdit) {
             let Some(style) = WarpStyle::parse(&key) else { return };
             let on_type = warps_type(app);
             match style {
-                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b),
+                WarpStyle::Custom => Warp::custom(w.to_mesh(1, 1), b).with_corners(&w.corners),
                 WarpStyle::None if on_type => Warp::none(b),
                 WarpStyle::None => Warp::custom(BezierMesh::identity(b, 1, 1), b),
                 // A box too thin for a cylinder keeps its shape.

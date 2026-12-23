@@ -60,6 +60,10 @@ mod opening_zoom_ladder_tests;
 #[path = "hand_scroll_all_windows_tests.rs"]
 mod hand_scroll_all_windows_tests;
 
+#[cfg(test)]
+#[path = "eyedropper_drag_info_coordinates_tests.rs"]
+mod eyedropper_drag_info_coordinates_tests;
+
 /// Adds the time since `started` (ms), spent on `part` of this pass's picture, to `total`: what a Properties-panel drag
 /// step costs (`adjust_preview::live_drawn`).
 fn picture_cost(ctx: &egui::Context, total: &mut Option<f64>, part: &'static str, started: f64) {
@@ -74,6 +78,21 @@ fn picture_cost(ctx: &egui::Context, total: &mut Option<f64>, part: &'static str
 #[cfg(test)]
 pub(crate) fn picture_cost_trace_id() -> egui::Id {
     egui::Id::unique("trace-picture-cost")
+}
+
+/// The document point the Info panel reads after the pass of canvas `id`, whose pointer is over `hovered`.
+///
+/// An Eyedropper drag outside its view leaves the last point inside it there, over another view of the document too
+/// (#27174). The release arrives in this pass's input before the tools run, so the button still held decides, not the
+/// gesture the host ends later in the pass. A pass that releases the primary button ends the press even when a new one
+/// starts in the same pass: that new press did not begin on this view, so nothing is kept.
+fn info_point(app: &PhotocraftApp, ui: &egui::Ui, id: egui::Id, primary: bool, hovered: Option<[f64; 2]>) -> Option<[f64; 2]> {
+    let held = app.ui.tool == crate::state::Tool::Eyedropper && ui.input(|i| i.pointer.any_down() && !i.pointer.button_released(egui::PointerButton::Primary));
+    match app.canvas_tools.eyedropper.sampling_on(ui.ctx()).filter(|_| held) {
+        Some(sampled) if sampled != id => app.hover_doc,
+        None if primary => hovered,
+        _ => hovered.or(app.hover_doc),
+    }
 }
 
 #[cfg(test)]
@@ -457,7 +476,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // A flipped or pixel-aspect-corrected view draws through the CPU path (the GPU canvas shader has no mirroring or
     // non-square pixels). Rotation stays on the GPU: it is a view uniform.
     let gpu_ok = crate::gpu_canvas::gpu_view_ok(pass.flip, view.rotation, pass.aspect);
-    if app.gpu.is_some() {
+    // The render path and the Navigator's picture are kept per document: its own canvas reports them. Another view of
+    // it may be mirrored when this one is not, and would turn them over and back on every repaint.
+    if app.gpu.is_some() && host.is_primary(app) {
         if gpu_ok {
             crate::render_path::view_ok(app, doc.id.0);
         } else {
@@ -505,6 +526,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // The view commands asked of this view (a menu row, an action step, a new document's fit) run in the canvas's pass.
     let queued = view.pending.clone();
     let mut bound = given;
+    // The centred smart line is measured on the GPU canvas only; over a picture drawn on the CPU it stays opaque (#25436).
+    // A document the GPU canvas gives up on (too large for its textures) shows that only once its picture is prepared,
+    // after the lines: the canvas's last pass tells, and a line shows only while a drag goes on.
+    let cpu_key = id.with("cpu picture");
+    let on_cpu = app.gpu.is_none() || !gpu_ok || ctx.data(|data| data.get_temp::<bool>(cpu_key)).unwrap_or(false);
     let mut canvas = Canvas::new(label.clone())
         .id(id)
         .view(Bind::bound(&mut bound))
@@ -518,6 +544,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         .with_rulers(super::rulers::strips(app, host))
         .view_follows_pointer(follows_pointer)
         .precise_cursors(app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise)
+        .whole_pixel_smart_lines(on_cpu)
         .tool_regions(regions);
     if let Some((from, anchor)) = ease {
         canvas = canvas.ease_from(from, anchor);
@@ -549,7 +576,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                     let at = space.view.to_doc(pos);
                     [at.x, at.y]
                 });
-            let next = if primary { hovered } else { hovered.or(app.hover_doc) };
+            let next = info_point(app, ui, id, primary, hovered);
             if app.hover_doc != next {
                 app.hover_doc = next;
                 // The Info panel may have already drawn earlier in this frame.
@@ -632,6 +659,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             })
             .flatten();
         match &picture {
+            _ if !primary => {}
             Some(picture) if picture.shows_document() && app.navigator_plain.contains(&doc.id) => {
                 app.navigator_gpu.insert(doc.id, picture.params(&given));
             }
@@ -643,8 +671,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             Some(picture) => Some(Prepared::Gpu(picture)),
             None => CompositePrep::new(app, ctx, idx, output, live.as_ref()).map(Prepared::Cpu),
         };
-        if prepared.is_some() {
+        if let Some(prepared) = &prepared {
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
+            ctx.data_mut(|data| data.insert_temp(cpu_key, matches!(prepared, Prepared::Cpu(_))));
         }
         // The grid reads the committed composite; with the GPU picture on there is no CPU one yet.
         let grid_prep = (app.ui.view.shows(app.ui.view.show.pixel_grid) && matches!(prepared, Some(Prepared::Gpu(_))))

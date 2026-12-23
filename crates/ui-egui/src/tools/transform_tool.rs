@@ -68,7 +68,7 @@ pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_o
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
 pub(crate) use warp::flat_warp_grid;
-pub use warp::{edit_session_warp, picked_inner_anchor, split};
+pub use warp::{edit_session_warp, picked_inner_anchor, picked_split_point, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
 type FinishPrepared = Box<dyn FnOnce(&mut PhotocraftApp, preview::Prepared) -> Result<(), String>>;
@@ -439,7 +439,7 @@ impl HeldWarp {
         if quad == self.start {
             return Some(self.warp.clone());
         }
-        self.carry(&self.warp.to_mesh(1, 1), quad).map(|mesh| Warp::custom(mesh, self.warp.bounds))
+        self.carry(&self.warp.to_mesh(1, 1), quad).map(|mesh| Warp::custom(mesh, self.warp.bounds).with_corners(&self.warp.corners))
     }
 
     /// The warp's grid with no edits, moved as [`carried`](Self::carried) moves the warp.
@@ -661,6 +661,12 @@ mod smart_object_bar_tests;
 
 #[cfg(test)]
 mod smart_object_mode_bar_tests;
+
+#[cfg(test)]
+mod smart_object_reopen_bar_tests;
+
+#[cfg(test)]
+mod position_decimals_tests;
 
 #[cfg(test)]
 mod bar_mode_key_tests;
