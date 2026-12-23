@@ -1496,7 +1496,7 @@ fn a_reduced_preview_reads_adjustment_masks_inside_the_box() {
     adjustment.mask = Some(mask);
     let (doc, red) = red_under(9, 2, vec![adjustment]);
     // Row 0 only, three source pixels per texel: the mask hides the adjustment over all of it.
-    let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 9, 1), 3, false);
+    let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 9, 1), 3, false, &[]);
     assert!(image.size[0] < 9, "the preview is reduced");
     assert!(image.pixels.iter().all(|&p| p == Color32::RED), "{:?}", image.pixels);
 }
@@ -1536,7 +1536,7 @@ fn pass_through_group_adjustments_keep_the_group_mixing() {
             }
         }
         let (doc, red) = red_under(16, 16, vec![group]);
-        let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 16, 16), 4096, false);
+        let (image, _) = preview_image(&doc, red, None, photocraft_geom::Rect::new(0, 0, 16, 16), 4096, false, &[]);
         let at = |x: usize| image.pixels[4 * image.size[0] + x];
         let expected = match case {
             Case::Plain => (cyan, cyan),
@@ -1651,7 +1651,7 @@ fn nested_group_preview_excludes_its_siblings() {
     let target_id = target.id;
     doc.layers.push(Layer::group("parent", vec![target, sibling]));
 
-    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false);
+    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::from_rgb(255, 0, 0), "a sibling in the parent group must not be baked into the moving texture");
 }
 
@@ -1750,7 +1750,7 @@ fn nested_group_preview_detaches_every_clipped_ancestor() {
     outer.clipped = true;
     doc.layers.push(outer);
 
-    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false);
+    let (image, _) = preview_image(&st.doc, target_id, None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::from_rgb(255, 0, 0), "hidden clipping bases must not make a nested target disappear");
 }
 
@@ -1770,7 +1770,7 @@ fn several_preview_detaches_clipped_ancestors() {
     group.clipped = true;
     doc.layers.push(Layer::raster("hidden base", PixelFormat::RGBA8));
     doc.layers.push(group);
-    let shown = Several::shown(doc, &[first_id, second_id], &[]);
+    let shown = Several::shown(doc, &[first_id, second_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[16 * image.size[0] + 16], Color32::from_rgb(255, 0, 0));
     assert_eq!(image.pixels[16 * image.size[0] + 40], Color32::from_rgb(0, 255, 0));
@@ -1867,7 +1867,7 @@ fn several_preview_keeps_inner_clipping_while_detaching_unmoving_outer_base() {
     doc.layers.push(Layer::raster("unmoving outer base", PixelFormat::RGBA8));
     doc.layers.push(group);
 
-    let shown = Several::shown(doc, &[inner_base_id, inner_clip_id], &[]);
+    let shown = Several::shown(doc, &[inner_base_id, inner_clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::GREEN, "inner clipped layer shows inside its moving inner base");
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT, "inner clipped layer stays clipped outside its moving inner base");
@@ -1891,7 +1891,7 @@ fn several_preview_keeps_clipping_when_selected_base_is_hidden() {
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[base_id, clip_id], &[]);
+    let shown = Several::shown(doc, &[base_id, clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 24], Color32::TRANSPARENT, "hidden base keeps its clipped layer hidden");
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::TRANSPARENT);
@@ -1919,7 +1919,7 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     doc.layers.push(group);
 
     let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
-    let shown = Several::shown(doc, &[base_id, group_id], &[(base_id, part)]);
+    let shown = Several::shown(doc, &[base_id, group_id], &[(base_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the group shows over the unselected part of its base");
 }
@@ -1945,7 +1945,7 @@ fn several_preview_keeps_nested_whole_layers_over_the_unselected_part_of_a_lifte
     doc.layers.push(outer);
 
     let (part, _) = photocraft_engine::transform_cmds::split_selected(doc.layer(base_id).unwrap().surface().unwrap(), &sel).unwrap();
-    let shown = Several::shown(doc, &[base_id, nested_id], &[(base_id, part)]);
+    let shown = Several::shown(doc, &[base_id, nested_id], &[(base_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the nested group shows over the unselected part of the base");
 }
@@ -1971,7 +1971,7 @@ fn several_preview_detaches_layers_clipped_to_a_partly_moving_group_base() {
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[moving_id, clip_id], &[]);
+    let shown = Several::shown(doc, &[moving_id, clip_id], &[], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[32 * image.size[0] + 48], Color32::GREEN, "the clipped layer shows over the group child left on the canvas");
 }
@@ -1998,7 +1998,7 @@ fn several_preview_keeps_whole_clipped_layers_over_the_unselected_part_of_a_lift
     let clip_id = clip.id;
     doc.layers.push(clip);
 
-    let shown = Several::shown(doc, &[child_id, clip_id], &[(child_id, part)]);
+    let shown = Several::shown(doc, &[child_id, clip_id], &[(child_id, part)], &mut Vec::new());
     let (image, _) = composite_image(&shown, photocraft_geom::Rect::new(0, 0, 64, 64), 4096);
     assert_eq!(image.pixels[24 * image.size[0] + 40], Color32::GREEN, "the clipped layer shows over the unselected part of the group child");
 }
@@ -2009,7 +2009,7 @@ fn unknown_preview_target_keeps_the_previous_document_fallback() {
     let st = app.session.active().unwrap();
     // The canvas's preview document (`pv.doc` after `show_in_canvas`) cannot be reached from a
     // trial without a canvas; the fallback is `preview_image`'s, which `show_in_canvas` reads.
-    let (image, _) = preview_image(&st.doc, LayerId::fresh(), None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false);
+    let (image, _) = preview_image(&st.doc, LayerId::fresh(), None, photocraft_geom::Rect::new(8, 8, 24, 24), 4096, false, &[]);
     assert_eq!(image.pixels[8 * image.size[0] + 8], Color32::from_rgb(255, 0, 0));
 }
 
@@ -2027,7 +2027,7 @@ fn full_resolution_unless_over_the_texture_limit() {
         }
     }
     let r = photocraft_geom::Rect::new(0, 0, 500, 300);
-    let full = super::preview::read_surface(&s, r, 8192);
+    let full = super::preview::read_surface(&s, r, 8192, None);
     assert_eq!(full.image.size, [500, 300]);
     assert_eq!(full.base_uv, [1.0, 1.0]);
     for (at, pixel) in full.image.pixels.iter().enumerate() {
@@ -2037,20 +2037,20 @@ fn full_resolution_unless_over_the_texture_limit() {
 
     // Over the limit: every complete 2 x 2 block has two opaque and two transparent pixels.
     let half = Color32::from_rgba_premultiplied(128, 128, 128, 128);
-    let small = super::preview::read_surface(&s, r, 256);
+    let small = super::preview::read_surface(&s, r, 256, None);
     assert_eq!(small.image.size, [250, 150]);
     assert!(small.image.pixels.iter().all(|color| *color == half));
     assert_eq!(small.base_uv, [1.0, 1.0]);
 
     // An unaligned rectangle crosses the tile boundary and ends with a partial batch and texels.
-    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 247, 301, 268), 256);
+    let odd = super::preview::read_surface(&s, photocraft_geom::Rect::new(0, 247, 301, 268), 256, None);
     assert_eq!(odd.image.size, [151, 11]);
     assert!(odd.base_uv[0] < 1.0 && odd.base_uv[1] < 1.0);
     let (corner, rest) = odd.image.pixels.split_last().unwrap();
     assert!(rest.iter().all(|color| *color == half));
     assert_eq!(*corner, Color32::TRANSPARENT);
     // Empty rect: a placeholder, no panic.
-    assert_eq!(super::preview::read_surface(&s, photocraft_geom::Rect::new(5, 5, 5, 9), 256).image.size, [1, 1]);
+    assert_eq!(super::preview::read_surface(&s, photocraft_geom::Rect::new(5, 5, 5, 9), 256, None).image.size, [1, 1]);
 }
 
 #[test]
@@ -2317,7 +2317,7 @@ fn preview_applies_the_linked_mask() {
         let st = app.session.active().unwrap();
         let id = st.active_layer.unwrap();
         let b = photocraft_geom::Rect::new(8, 8, 24, 24);
-        let (img, _) = preview_image(&st.doc, id, None, b, 4096, false);
+        let (img, _) = preview_image(&st.doc, id, None, b, 4096, false, &[]);
         // Texel x = doc x − 8: x 10 is hidden by the mask, x 20 shows.
         assert_eq!(texel_alpha(&img, 12, 4), 255);
         assert_eq!(texel_alpha(&img, 2, 4), if linked { 0 } else { 255 }, "linked={linked}");
@@ -2332,7 +2332,7 @@ fn preview_applies_the_linked_mask() {
     let id = st.active_layer.unwrap();
     let (lifted, _) = photocraft_engine::transform_cmds::split_selected(st.doc.layer(id).unwrap().surface().unwrap(), &sel).unwrap();
     let b = photocraft_geom::Rect::new(8, 8, 20, 24);
-    let (img, _) = preview_image(&st.doc, id, Some(&lifted), b, 4096, false);
+    let (img, _) = preview_image(&st.doc, id, Some(&lifted), b, 4096, false, &[]);
     assert_eq!(texel_alpha(&img, 2, 4), 0, "masked");
     assert_eq!(texel_alpha(&img, 10, 4), 255, "revealed");
 }
@@ -2405,7 +2405,7 @@ fn preview_feathers_the_linked_mask() {
     let st = app.session.active().unwrap();
     let id = st.active_layer.unwrap();
     let b = photocraft_geom::Rect::new(8, 8, 24, 24);
-    let (img, _) = preview_image(&st.doc, id, None, b, 4096, false);
+    let (img, _) = preview_image(&st.doc, id, None, b, 4096, false, &[]);
     // Texel x 7 = doc x 15, just inside the hidden half; texel x 8 = doc x 16, just revealed.
     assert!(texel_alpha(&img, 7, 4) > 0, "the feather reaches into the hidden side");
     assert!(texel_alpha(&img, 8, 4) < 255, "the feather reaches into the revealed side");
@@ -2434,7 +2434,7 @@ fn preview_of_a_clipped_smart_object_is_not_empty() {
     let st = app.session.active().unwrap();
     let id = st.active_layer.unwrap();
     assert!(st.doc.layer(id).unwrap().clipped);
-    let (img, _) = preview_image(&st.doc, id, None, photocraft_geom::Rect::new(0, 0, 64, 64), 4096, false);
+    let (img, _) = preview_image(&st.doc, id, None, photocraft_geom::Rect::new(0, 0, 64, 64), 4096, false, &[]);
     assert_eq!(texel_alpha(&img, 32, 32), 255, "the moving object shows");
 }
 
@@ -3130,6 +3130,9 @@ fn an_unskewed_box_shows_its_horizontal_skew_as_zero() {
 #[path = "warp_remove_split_tests.rs"]
 mod warp_remove_split_tests;
 
+#[path = "warp_convert_anchor_tests.rs"]
+mod warp_convert_anchor_tests;
+
 #[path = "group_warp_greyed_tests.rs"]
 mod group_warp_greyed_tests;
 
@@ -3274,10 +3277,10 @@ fn entering_warp_keeps_a_smart_object_box_edits_to_undo() {
     assert!(t.doc_map().is_some());
 }
 
-/// Under a perspective placement the reopened box's reference point is where the contents' centre lands, not
-/// the average of the box's corners.
+/// Under a perspective placement the reopened box's reference point is the average of the box's corners, as measured
+/// in the reference application (#25396), not where the contents' centre lands.
 #[test]
-fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
+fn a_perspective_smart_object_box_pivots_on_the_average_of_its_corners() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
     app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
     app.session.execute("edit.transform", json!({"quad": [[8, 8], [40, 16], [40, 32], [8, 40]]})).unwrap();
@@ -3287,9 +3290,9 @@ fn a_perspective_smart_object_box_pivots_on_its_mapped_centre() {
     let t = open(&app);
     let (s, pivot, q) = (rect_of(t), t.session.pivot(), quad_of(t));
     let centre = photocraft_engine::smart_cmds::placement(&active_smart(&app)).apply((s[0] + s[2]) / 2.0, (s[1] + s[3]) / 2.0);
-    assert!((pivot.x - centre.0).abs() < 1e-6 && (pivot.y - centre.1).abs() < 1e-6, "{pivot:?} vs {centre:?}");
-    let average = q.iter().map(|p| p[0] / 4.0).sum::<f64>();
-    assert!((pivot.x - average).abs() > 1.0, "the placement is in perspective, so the corners' average is elsewhere");
+    let average = [0, 1].map(|axis| q.iter().map(|p| p[axis] / 4.0).sum::<f64>());
+    assert!((pivot.x - average[0]).abs() < 1e-6 && (pivot.y - average[1]).abs() < 1e-6, "{pivot:?} vs {average:?}");
+    assert!((pivot.x - centre.0).abs() > 1.0, "the placement is in perspective, so the contents' centre is elsewhere");
 }
 
 /// A paragraph's box frames the session, but the preview keeps the letters that draw outside it

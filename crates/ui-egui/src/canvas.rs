@@ -42,6 +42,7 @@ pub mod guide_select;
 mod guide_snap_distance_tests;
 #[cfg(test)]
 mod guide_snap_selected_layer_tests;
+pub(crate) mod hover_sample;
 pub mod layer_pick_ui;
 pub mod move_ui;
 mod navigator;
@@ -152,9 +153,9 @@ pub struct CanvasCache {
     pub on_gpu: bool,
 }
 
-/// Photoshop-style zoom label: "33.3", "100", "12.5".
-pub fn fmt_zoom(pct: f32) -> String {
-    if (pct - pct.round()).abs() < 0.05 { format!("{}", pct.round() as i64) } else { format!("{pct:.1}") }
+/// Zoom label: "100", or one decimal with the number region's separator ("33.3", "33,3").
+pub fn fmt_zoom(i18n: &craft::i18n::I18n, pct: f32) -> String {
+    if (pct - pct.round()).abs() < 0.05 { format!("{}", pct.round() as i64) } else { i18n.format().number_ungrouped(f64::from(pct), 1) }
 }
 
 pub fn mode_label(doc: &Document) -> &'static str {
@@ -227,7 +228,7 @@ pub fn canvas_view(
         // A document switched while a button is down ends the gesture of the document it began on.
         tools::end_foreign_gesture(app, &ctx, doc.id.0);
     }
-    let flip = app.ui.view.flip_horizontal;
+    let flip = view.flip_horizontal;
     let pass = document_display::CanvasPass { ctx: &ctx, host, doc: &doc, output, rect, ppp, flip, aspect };
     let shown = document_display::show(app, ui, &mut view, &pass);
     canvas_tool_menu::run(ui, app, &shown.output, &shown.response, shown.guides.as_ref(), shown.overlay_context);
@@ -259,6 +260,9 @@ mod tab_profile_mismatch_mark_tests;
 
 #[cfg(test)]
 mod tabs_tests;
+
+#[cfg(test)]
+mod document_tab_menu_position_tests;
 
 #[cfg(test)]
 #[path = "screen_mode_floating_documents_tests.rs"]
@@ -306,6 +310,9 @@ mod layer_edges_tests;
 #[cfg(test)]
 #[path = "canvas/move_readout_arrows_tests.rs"]
 mod move_readout_arrows_tests;
+#[cfg(test)]
+#[path = "canvas/move_readout_ruler_unit_tests.rs"]
+mod move_readout_ruler_unit_tests;
 
 #[cfg(test)]
 #[path = "canvas/transformation_values_position_tests.rs"]
