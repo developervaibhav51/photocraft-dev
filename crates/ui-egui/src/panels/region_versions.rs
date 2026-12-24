@@ -439,7 +439,7 @@ fn colours(app: &PhotocraftApp) -> [u32; 8] {
 /// canvas changes: in the canvas version and the Navigator's, whose thumbnail composites the same display document.
 fn previews(app: &PhotocraftApp) -> u64 {
     let shown = (
-        (crate::transform_tool::preview_ready(app), crate::transform_tool::preview_texels(app)),
+        (crate::transform_tool::preview_ready(app), crate::transform_tool::preview_texels(app), crate::transform_tool::vacated_colour(app)),
         adjustment_preview(app),
         crate::adjustment_bottom_row::canvas_key(app),
         crate::canvas::filter_preview::canvas_key(app),
@@ -624,7 +624,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
 fn view_key(view: &crate::state::View) -> impl Hash + '_ {
     let bits = |[x, y]: [f32; 2]| [x.to_bits(), y.to_bits()];
     (
-        [view.zoom.to_bits(), view.rotation.to_bits()],
+        [view.zoom.to_bits(), view.rotation.to_bits(), u32::from(view.flip_horizontal)],
         bits(view.center),
         view.doc_size,
         view.pending.len(),
