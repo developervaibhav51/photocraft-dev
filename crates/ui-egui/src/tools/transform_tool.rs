@@ -46,6 +46,7 @@ pub use begin::{
 };
 pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
 use clip::ClipSource;
+pub(crate) use commit::apply_waiting_warp;
 pub(crate) use commit::{
     COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset,
     transform_document, unsaved_transform,
@@ -67,7 +68,7 @@ use preview::{covering, preview_image};
 pub(crate) use preview::{has_adjustments_over, has_clipped_over, has_uncovered_over, has_visible_under, solo_layer};
 pub(crate) use preview::{poll_preview, read_surface};
 pub(crate) use sharp_type::sharpen_type;
-pub(crate) use warp::flat_warp_grid;
+pub(crate) use warp::{cylinder_values, flat_warp_grid, nudge_step, nudge_warp};
 pub use warp::{edit_session_warp, picked_inner_anchor, picked_split_point, split};
 
 /// Opens a prepared box once its job has landed (see [`Preparing`]).
@@ -150,9 +151,10 @@ pub struct OpenPreview {
     styled: Option<StyledPreview>,
     /// The clipping group's composite at the Navigator's scale, made when the Navigator first draws it.
     navigator_styled: std::sync::OnceLock<StyledPreview>,
-    /// The moving texels are read without the layer's style, opacity, fill and the adjustments over
-    /// it, for a composite that lays those on itself. A layer composited only for its unlinked mask
-    /// (#4560) is `styled` with texels that still hold the adjustments over it.
+    /// The moving texels are read without the layer's style and the adjustments over it, for a
+    /// composite that lays those on itself (flattened texels never hold its opacity and fill). A layer
+    /// composited only for its unlinked mask (#4560) or a group's (#27058) is `styled` with texels that
+    /// still hold the adjustments over it.
     bare: bool,
     /// The armed split tool of the Warp phase, one-shot (#12498). Hover, placing and the quick split are the
     /// warp grid's.
@@ -202,6 +204,9 @@ pub struct OpenPreview {
     /// Each warp Warp mode went on as from a held one, with that hold ([`enter_warp`]): an Undo of that step holds
     /// it again.
     resumed: Vec<(Warp, HeldWarp)>,
+    /// The session was opened by the Warp command, not switched to Warp from an open box: Undo stops at the
+    /// Warp it opened with (#29243, commit.rs `undo_leaves_opening_warp`).
+    opened_in_warp: bool,
     /// Editable type set again at the box's scale in the background (#5901, #25135).
     sharpening: Option<sharp_type::Sharpening>,
     /// The composites of content that has to show in its place in the stack ([`in_place`], #17296).
@@ -256,6 +261,7 @@ impl OpenPreview {
             held: None,
             redo_holds: Vec::new(),
             resumed: Vec::new(),
+            opened_in_warp: false,
             sharpening: None,
             in_place: in_place::InPlace::new(session),
         }
@@ -268,6 +274,11 @@ impl OpenPreview {
 
     pub(crate) fn backdrop(&self) -> &crate::transform_fx::Backdrop {
         &self.backdrop
+    }
+
+    /// Whether the box moves the whole layer, not only its selected part.
+    pub(crate) fn moves_whole(&self) -> bool {
+        self.clip.is_some()
     }
 }
 
@@ -661,6 +672,12 @@ mod smart_object_bar_tests;
 
 #[cfg(test)]
 mod smart_object_mode_bar_tests;
+
+#[cfg(test)]
+mod smart_object_reopen_bar_tests;
+
+#[cfg(test)]
+mod position_decimals_tests;
 
 #[cfg(test)]
 mod bar_mode_key_tests;
